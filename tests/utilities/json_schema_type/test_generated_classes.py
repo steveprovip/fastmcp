@@ -15,6 +15,7 @@ from fastmcp.client.elicitation import ElicitResult
 from fastmcp.tools import ToolResult
 from fastmcp.utilities import json_schema_type
 from fastmcp.utilities.json_schema_type import (
+    _sanitize_name,
     json_schema_to_type,
     json_schema_to_type_adapter,
     safe_create_model,
@@ -421,6 +422,64 @@ class TestPropertyNamesAreFields:
         assert result.structured_content == {"año": 2026, "姓名": "Li"}
         assert result.data.año == 2026
         assert result.data.姓名 == "Li"
+
+    def test_nfkc_compatibility_and_nfd_identifiers_normalized(self):
+        """Compatibility forms and combining marks normalize via NFKC (#7748)."""
+        assert _sanitize_name("\u00b2") == "field_2"
+        assert _sanitize_name("cafe\u0301") == "caf\u00e9"
+
+    def test_nfd_unicode_property_name_round_trips(self):
+        """Non-NFKC Unicode identifiers hydrate cleanly via their original alias."""
+        nfd, nfc = "cafe\u0301", "caf\u00e9"
+        schema = {
+            "type": "object",
+            "properties": {nfd: {"type": "string"}},
+            "required": [nfd],
+        }
+        adapter = TypeAdapter(json_schema_to_type(schema))
+        instance = adapter.validate_python({nfd: "x"})
+        assert getattr(instance, nfc) == "x"
+        assert adapter.dump_python(instance, by_alias=True) == {nfd: "x"}
+
+    def test_nfc_and_nfd_unicode_fields_do_not_collide(self):
+        """Canonically equivalent NFC and NFD keys stay distinct in either order."""
+        nfd, nfc = "cafe\u0301", "caf\u00e9"
+        for first, second in ((nfc, nfd), (nfd, nfc)):
+            schema = {
+                "type": "object",
+                "properties": {
+                    first: {"type": "integer"},
+                    second: {"type": "integer"},
+                },
+                "required": [first, second],
+            }
+            adapter = TypeAdapter(json_schema_to_type(schema))
+            instance = adapter.validate_python({first: 11, second: 22})
+            assert getattr(instance, nfc) == (11 if first == nfc else 22)
+            assert getattr(instance, f"{nfc}_2") == (22 if first == nfc else 11)
+            assert adapter.dump_python(instance, by_alias=True) == {
+                first: 11,
+                second: 22,
+            }
+
+    def test_additional_properties_with_nfc_and_nfd_keys_round_trips(self):
+        """Pydantic model path (with additionalProperties) handles NFC and NFD keys."""
+        nfd, nfc = "cafe\u0301", "caf\u00e9"
+        schema = {
+            "type": "object",
+            "properties": {
+                nfc: {"type": "integer"},
+                nfd: {"type": "integer"},
+            },
+            "additionalProperties": {"type": "string"},
+        }
+        adapter = TypeAdapter(json_schema_to_type(schema))
+        instance = adapter.validate_python({nfc: 1, nfd: 2, "extra": "ok"})
+        assert adapter.dump_python(instance, by_alias=True) == {
+            nfc: 1,
+            nfd: 2,
+            "extra": "ok",
+        }
 
     def test_safe_create_model_keeps_field_metadata(self):
         model = safe_create_model(

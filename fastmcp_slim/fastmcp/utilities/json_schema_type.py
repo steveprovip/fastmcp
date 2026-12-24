@@ -60,6 +60,7 @@ import math
 import re
 import sys
 import threading
+import unicodedata
 import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Hashable, Mapping
@@ -1628,6 +1629,9 @@ def _schema_title(schema: Mapping[str, Any], default: str | None = None) -> str 
 def _sanitize_name(name: str) -> str:
     """Convert string to valid Python identifier."""
     original_name = name
+    # Normalize to NFKC before identifier sanitization because dataclasses.make_dataclass()
+    # execs generated Python source, whose identifiers CPython NFKC-normalizes.
+    name = unicodedata.normalize("NFKC", name)
     # Step 1: replace characters not valid inside Python identifiers with underscores
     cleaned = "".join(
         ch if (ch == "_" or f"_{ch}".isidentifier()) else "_" for ch in name
